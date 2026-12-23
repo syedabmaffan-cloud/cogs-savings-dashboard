@@ -94,7 +94,8 @@ function Invoke-McpQuery([string]$Sql) {
   $qargs = @{ $McpArg = $Sql; limit = [Math]::Min($PageSize, $ep.page) }
   $body = @{ jsonrpc = '2.0'; id = 1; method = 'tools/call';
              params = @{ name = $McpTool; arguments = $qargs } } | ConvertTo-Json -Depth 8
-  for ($try = 1; $try -le 5; $try++) {
+  $maxTry = 14
+  for ($try = 1; $try -le $maxTry; $try++) {
     try {
       $resp = Invoke-RestMethod -Method Post -Uri $McpUrl -Headers $McpHdr -Body $body -TimeoutSec 240
       if ($null -eq $resp.result) { throw 'MCP endpoint returned a non-JSON response (service unavailable / 502).' }
@@ -113,8 +114,15 @@ function Invoke-McpQuery([string]$Sql) {
       }
       return ,(ConvertTo-MdRows $text)
     } catch {
-      if ($try -eq 3) { throw }
-      Start-Sleep -Seconds (2 * $try)
+      if ($try -eq $maxTry) { throw }
+      # The gateway's data-source circuit breaker (CIRCUIT_OPEN) trips under sustained paging and
+      # resets after a short cool-down: back off for up to 90s and retry the same read-only page
+      # instead of aborting the whole refresh.
+      $msg = ("$($_.Exception.Message)" -replace '\s+', ' ').Trim()
+      $wait = if ($msg -match 'CIRCUIT_OPEN') { [Math]::Min(30 * $try, 180) } else { [Math]::Min(6 * $try, 45) }
+      $short = $msg.Substring(0, [Math]::Min(90, $msg.Length))
+      Write-Host ("[cogs]   MCP retry {0}/{1} in {2}s - {3}" -f $try, $maxTry, $wait, $short)
+      Start-Sleep -Seconds $wait
     }
   }
 }
