@@ -94,7 +94,7 @@ function Invoke-McpQuery([string]$Sql) {
   $qargs = @{ $McpArg = $Sql; limit = [Math]::Min($PageSize, $ep.page) }
   $body = @{ jsonrpc = '2.0'; id = 1; method = 'tools/call';
              params = @{ name = $McpTool; arguments = $qargs } } | ConvertTo-Json -Depth 8
-  $maxTry = 14
+  $maxTry = 40
   for ($try = 1; $try -le $maxTry; $try++) {
     try {
       $resp = Invoke-RestMethod -Method Post -Uri $McpUrl -Headers $McpHdr -Body $body -TimeoutSec 240
@@ -116,10 +116,10 @@ function Invoke-McpQuery([string]$Sql) {
     } catch {
       if ($try -eq $maxTry) { throw }
       # The gateway's data-source circuit breaker (CIRCUIT_OPEN) trips under sustained paging and
-      # resets after a short cool-down: back off for up to 90s and retry the same read-only page
-      # instead of aborting the whole refresh.
+      # resets after a short cool-down: poll every ~12s and retry the same read-only page
+      # instead of aborting the whole refresh. Up to ~8-30 minutes of retries per call.
       $msg = ("$($_.Exception.Message)" -replace '\s+', ' ').Trim()
-      $wait = if ($msg -match 'CIRCUIT_OPEN') { [Math]::Min(30 * $try, 180) } else { [Math]::Min(6 * $try, 45) }
+      $wait = if ($msg -match 'CIRCUIT_OPEN') { 12 } else { 6 }
       $short = $msg.Substring(0, [Math]::Min(90, $msg.Length))
       Write-Host ("[cogs]   MCP retry {0}/{1} in {2}s - {3}" -f $try, $maxTry, $wait, $short)
       Start-Sleep -Seconds $wait
